@@ -68,6 +68,9 @@ type Service struct {
 	configuration *Configuration
 	bufferPool    *pool.Pool[*[]byte]
 	retryHandler  *core.RetryHandler
+
+	// Concurrency tracker for per-endpoint inflight request limits.
+	concurrencyTracker *core.ConcurrencyTracker
 }
 
 // NewService creates a new Sherpa proxy service
@@ -122,12 +125,14 @@ func NewService(
 		},
 	}
 
+	tracker := &core.ConcurrencyTracker{}
 	return &Service{
 		BaseProxyComponents: base,
 		transport:           transport,
 		configuration:       configuration,
 		bufferPool:          bufferPool,
-		retryHandler:        core.NewRetryHandler(discoveryService, logger, core.WithRetryPolicy(configuration.GetRetryPolicy())),
+		retryHandler:        core.NewRetryHandler(discoveryService, logger, core.WithRetryPolicy(configuration.GetRetryPolicy()), core.WithConcurrencyTracker(tracker)),
+		concurrencyTracker:  tracker,
 	}, nil
 }
 
@@ -188,6 +193,11 @@ func (s *Service) Cleanup() {
 	// Close idle connections in the transport
 	if s.transport != nil {
 		s.transport.CloseIdleConnections()
+	}
+
+	// Clean up concurrency tracker counters to prevent memory leaks.
+	if s.concurrencyTracker != nil {
+		s.concurrencyTracker.Cleanup(nil)
 	}
 
 	// Shutdown base components (EventBus, etc)

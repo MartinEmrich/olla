@@ -27,10 +27,12 @@ const (
 )
 
 type StaticEndpointRepository struct {
-	endpoints      map[string]*domain.Endpoint
-	profileFactory *profile.Factory
-	logger         logger.StyledLogger
-	mu             sync.RWMutex
+	endpoints             map[string]*domain.Endpoint
+	profileFactory        *profile.Factory
+	logger                logger.StyledLogger
+	mu                    sync.RWMutex
+	parallelTimeout       time.Duration // global default for parallel slot wait timeout (0 = use hardcoded fallback)
+	parallelStickyTimeout time.Duration // global default for sticky backend slot wait timeout (0 = use hardcoded fallback)
 }
 
 // SetLogger lets LoadFromConfig report config problems (duplicate URLs). Optional: a nil
@@ -56,6 +58,12 @@ func NewStaticEndpointRepositoryWithFactory(factory *profile.Factory) *StaticEnd
 		endpoints:      make(map[string]*domain.Endpoint),
 		profileFactory: factory,
 	}
+}
+
+// SetParallelTimeouts configures the global default timeouts for parallel slot acquisition.
+func (r *StaticEndpointRepository) SetParallelTimeouts(parallelTimeout, parallelStickyTimeout time.Duration) {
+	r.parallelTimeout = parallelTimeout
+	r.parallelStickyTimeout = parallelStickyTimeout
 }
 
 func (r *StaticEndpointRepository) GetAll(ctx context.Context) ([]*domain.Endpoint, error) {
@@ -210,6 +218,38 @@ func (r *StaticEndpointRepository) LoadFromConfig(ctx context.Context, configs [
 			BackoffMultiplier:     1,
 			NextCheckTime:         now,
 			PreservePath:          cfg.PreservePath,
+		}
+
+		// Resolve parallel limit: explicit config > profile default > unlimited (0).
+		if cfg.Parallel != nil {
+			newEndpoint.Parallel = *cfg.Parallel
+		} else if endpointType := cfg.Type; endpointType != "" && endpointType != domain.ProfileAuto {
+			if p, err := r.profileFactory.GetProfile(endpointType); err == nil {
+				newEndpoint.Parallel = p.GetMaxConcurrentRequests()
+			}
+		}
+
+		// Resolve timeout defaults: endpoint override > proxy global > hardcoded fallback.
+		pt := cfg.ParallelTimeout
+		if pt == nil || *pt == 0 {
+			d := r.parallelTimeout
+			if d == 0 {
+				d = 300 * time.Second // default parallel slot wait timeout
+			}
+			newEndpoint.ParallelTimeout = d
+		} else {
+			newEndpoint.ParallelTimeout = *pt
+		}
+
+		pst := cfg.ParallelStickyTimeout
+		if pst == nil || *pst == 0 {
+			st := r.parallelStickyTimeout
+			if st == 0 {
+				st = 180 * time.Second // default sticky backend slot wait timeout
+			}
+			newEndpoint.ParallelStickyTimeout = st
+		} else {
+			newEndpoint.ParallelStickyTimeout = *pst
 		}
 
 		if cfg.Auth != nil {

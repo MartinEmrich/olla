@@ -80,6 +80,26 @@ proxy:
   load_balancer: "least-connections"
 ```
 
+## Per-Endpoint Concurrency Limits
+
+Limit concurrent inflight requests per endpoint to prevent saturation. Configure at the endpoint level:
+
+```yaml
+discovery:
+  static:
+    endpoints:
+      - url: "http://llamacpp-server:8080"
+        name: "llama-cpp-1"
+        type: "llamacpp"
+        parallel: 4   # max 4 concurrent requests
+```
+
+**Fallback chain:** endpoint `parallel:` > profile `max_concurrent_requests` (profile characteristics) > unlimited.
+
+When all slots are consumed, the request receives a **503 Service Unavailable** with routing headers (`X-Olla-Routing-Reason: no_endpoints_available`). The Endpoints panel shows `<inflight>/<max>` in the Conn column.
+
+Useful for providers that throttle under load (llama.cpp's `parallel` flag) or when you want to prevent a single endpoint from being overwhelmed during traffic spikes.
+
 ## Connection Management
 
 ### Connection Pooling

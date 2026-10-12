@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"net/url"
 	"testing"
 	"time"
 
@@ -139,4 +140,95 @@ func TestMarkEndpointUnhealthyNilEndpoint(t *testing.T) {
 
 	// Verify no update was made
 	assert.Nil(t, testDiscovery.updatedEndpoint, "Should not update nil endpoint")
+}
+
+func TestFilterByConcurrency_NoTracker(t *testing.T) {
+	handler := NewRetryHandler(nil, nil)
+
+	ep1URL, _ := url.Parse("http://ep1:8080")
+	ep2URL, _ := url.Parse("http://ep2:8080")
+	endpoints := []*domain.Endpoint{
+		{Name: "ep1", URL: ep1URL},
+		{Name: "ep2", URL: ep2URL},
+	}
+
+	filtered := handler.filterByConcurrency(endpoints)
+	assert.Equal(t, 2, len(filtered), "should not filter without tracker")
+}
+
+func TestFilterByConcurrency_SomeSaturated(t *testing.T) {
+	tracker := &ConcurrencyTracker{}
+
+	handler := NewRetryHandlerWithTracker(nil, nil, tracker)
+
+	// Saturate endpoint A (limit=1) using URL string key
+	assert.True(t, tracker.TryAcquire("http://ep-a:8080", 1))
+
+	epAURL, _ := url.Parse("http://ep-a:8080")
+	epBURL, _ := url.Parse("http://ep-b:8080")
+	endpoints := []*domain.Endpoint{
+		{Name: "ep-a", URL: epAURL, URLString: "http://ep-a:8080", Parallel: 1},
+		{Name: "ep-b", URL: epBURL, URLString: "http://ep-b:8080"},
+	}
+
+	filtered := handler.filterByConcurrency(endpoints)
+	assert.Equal(t, 1, len(filtered), "should filter out saturated endpoint A")
+	assert.Equal(t, "ep-b", filtered[0].Name)
+}
+
+func TestFilterByConcurrency_AllSaturated(t *testing.T) {
+	tracker := &ConcurrencyTracker{}
+
+	handler := NewRetryHandlerWithTracker(nil, nil, tracker)
+
+	// Saturate all endpoints (limit=1 each) using URL string keys
+	assert.True(t, tracker.TryAcquire("http://ep-a:8080", 1))
+	assert.True(t, tracker.TryAcquire("http://ep-b:8080", 1))
+
+	epAURL, _ := url.Parse("http://ep-a:8080")
+	epBURL, _ := url.Parse("http://ep-b:8080")
+	endpoints := []*domain.Endpoint{
+		{Name: "ep-a", URL: epAURL, URLString: "http://ep-a:8080", Parallel: 1},
+		{Name: "ep-b", URL: epBURL, URLString: "http://ep-b:8080", Parallel: 1},
+	}
+
+	filtered := handler.filterByConcurrency(endpoints)
+	assert.Equal(t, 0, len(filtered), "should return empty list when all saturated")
+}
+
+func TestFilterByConcurrency_NoSlotsConfigured(t *testing.T) {
+	tracker := &ConcurrencyTracker{}
+
+	handler := NewRetryHandlerWithTracker(nil, nil, tracker)
+
+	// Endpoints with no parallel limit (0 = unlimited)
+	epAURL, _ := url.Parse("http://ep-a:8080")
+	epBURL, _ := url.Parse("http://ep-b:8080")
+	endpoints := []*domain.Endpoint{
+		{Name: "ep-a", URL: epAURL, URLString: "http://ep-a:8080"},
+		{Name: "ep-b", URL: epBURL, URLString: "http://ep-b:8080"},
+	}
+
+	filtered := handler.filterByConcurrency(endpoints)
+	assert.Equal(t, 2, len(filtered), "should not filter endpoints with no limit")
+}
+
+func TestFilterByConcurrency_MixedLimits(t *testing.T) {
+	tracker := &ConcurrencyTracker{}
+
+	handler := NewRetryHandlerWithTracker(nil, nil, tracker)
+
+	// Saturate endpoint A (limit=1) but leave B free (limit=5) using URL string keys
+	assert.True(t, tracker.TryAcquire("http://ep-a:8080", 1))
+
+	epAURL, _ := url.Parse("http://ep-a:8080")
+	epBURL, _ := url.Parse("http://ep-b:8080")
+	endpoints := []*domain.Endpoint{
+		{Name: "ep-a", URL: epAURL, URLString: "http://ep-a:8080", Parallel: 1},
+		{Name: "ep-b", URL: epBURL, URLString: "http://ep-b:8080", Parallel: 5},
+	}
+
+	filtered := handler.filterByConcurrency(endpoints)
+	assert.Equal(t, 1, len(filtered), "should only filter saturated endpoint A")
+	assert.Equal(t, "ep-b", filtered[0].Name)
 }

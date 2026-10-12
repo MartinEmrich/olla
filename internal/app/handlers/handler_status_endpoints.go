@@ -48,6 +48,7 @@ type EndpointSummary struct {
 	MinLatencyMs      int64 `json:"min_latency_ms"`
 	MaxLatencyMs      int64 `json:"max_latency_ms"`
 	ActiveConnections int64 `json:"active_connections"`
+	ParallelMax       int   `json:"parallel_max"`
 }
 
 type EndpointStatusResponse struct {
@@ -146,6 +147,7 @@ func (a *Application) buildEndpointSummaryOptimised(endpoint *domain.Endpoint, s
 		ID:                endpointID,
 		URL:               sanitiseDisplayURL(url),
 		ActiveConnections: connectionStats[url],
+		ParallelMax:       endpoint.Parallel,
 	}
 
 	if models != nil {
@@ -361,6 +363,7 @@ func hashEndpointSummary(h hash.Hash, s *EndpointSummary) {
 	hashEtagInt64(h, s.MinLatencyMs)
 	hashEtagInt64(h, s.MaxLatencyMs)
 	hashEtagInt64(h, s.ActiveConnections)
+	hashEtagInt64(h, int64(s.ParallelMax))
 	hashEtagInt64Ptr(h, s.AvgLatencyMs)
 }
 

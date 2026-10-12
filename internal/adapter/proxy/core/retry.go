@@ -19,11 +19,16 @@ import (
 	"github.com/thushan/olla/internal/logger"
 )
 
+// ErrNoEndpointsAvailable is returned when concurrency limits filter out all candidates.
+// The handler layer can detect this sentinel to route through writeNoRoutableEndpoints (503 with routing headers) instead of handleProxyError (502).
+var ErrNoEndpointsAvailable = errors.New("all endpoints filtered by concurrency limit")
+
 // RetryHandler manages connection failure recovery and endpoint failover
 type RetryHandler struct {
-	logger           logger.StyledLogger
-	discoveryService ports.DiscoveryService
-	policy           proxyconfig.RetryPolicy
+	logger             logger.StyledLogger
+	discoveryService   ports.DiscoveryService
+	policy             proxyconfig.RetryPolicy
+	concurrencyTracker *ConcurrencyTracker
 }
 
 // RetryOption customises a RetryHandler at construction.
@@ -35,7 +40,13 @@ func WithRetryPolicy(p proxyconfig.RetryPolicy) RetryOption {
 	return func(h *RetryHandler) { h.policy = p }
 }
 
-// NewRetryHandler creates a new retry handler
+// WithConcurrencyTracker enables per-endpoint concurrency limiting on the handler.
+func WithConcurrencyTracker(tracker *ConcurrencyTracker) RetryOption {
+	return func(h *RetryHandler) { h.concurrencyTracker = tracker }
+}
+
+// NewRetryHandler creates a new retry handler (without concurrency tracking unless
+// WithConcurrencyTracker is supplied).
 func NewRetryHandler(discoveryService ports.DiscoveryService, logger logger.StyledLogger, opts ...RetryOption) *RetryHandler {
 	h := &RetryHandler{
 		discoveryService: discoveryService,
@@ -45,6 +56,11 @@ func NewRetryHandler(discoveryService ports.DiscoveryService, logger logger.Styl
 		opt(h)
 	}
 	return h
+}
+
+// NewRetryHandlerWithTracker creates a retry handler with concurrency tracking.
+func NewRetryHandlerWithTracker(discoveryService ports.DiscoveryService, logger logger.StyledLogger, tracker *ConcurrencyTracker) *RetryHandler {
+	return NewRetryHandler(discoveryService, logger, WithConcurrencyTracker(tracker))
 }
 
 // maxAttempts is the per-request attempt budget for the given candidate count.
@@ -196,6 +212,11 @@ func (h *RetryHandler) ExecuteWithRetry(
 	availableEndpoints := make([]*domain.Endpoint, len(endpoints))
 	copy(availableEndpoints, endpoints)
 
+	// Filter out endpoints at their concurrency limit before selection. Both priority and least-connections selectors benefit: saturated backends are treated as if unavailable so selectors naturally route elsewhere. Re-filter inside the loop because inflight counts change between attempts.
+	if h.concurrencyTracker != nil {
+		availableEndpoints = h.filterByConcurrency(availableEndpoints)
+	}
+
 	// Preserve request body for potential retries
 	bodyBytes, err := h.preserveRequestBody(r)
 	if err != nil {
@@ -223,6 +244,11 @@ func (h *RetryHandler) ExecuteWithRetry(
 
 		h.resetRequestBodyForRetry(r, bodyBytes, iteration)
 		iteration++
+
+		// Re-filter before each selection: concurrent requests may have filled slots between iterations.
+		if h.concurrencyTracker != nil {
+			availableEndpoints = h.filterByConcurrency(availableEndpoints)
+		}
 
 		endpoint, err := selector.Select(ctx, availableEndpoints)
 		if err != nil {
@@ -268,6 +294,15 @@ func (h *RetryHandler) ExecuteWithRetry(
 				return lastErr
 			}
 			h.logger.Debug("circuit breaker open, failing over to next endpoint",
+				"endpoint", endpoint.Name,
+				"remaining_endpoints", len(availableEndpoints)-1)
+			availableEndpoints = h.removeFailedEndpoint(availableEndpoints, endpoint)
+			continue
+		}
+
+		// A CAS-based concurrency limit was hit: the slot acquire failed. Remove this saturated endpoint from candidates and try the next one without demoting health status (the backend is fine — just full). Evaluated before IsConnectionError so the sentinel never reaches that path.
+		if errors.Is(lastErr, ErrNoEndpointsAvailable) {
+			h.logger.Debug("endpoint at concurrency limit, failing over to next endpoint",
 				"endpoint", endpoint.Name,
 				"remaining_endpoints", len(availableEndpoints)-1)
 			availableEndpoints = h.removeFailedEndpoint(availableEndpoints, endpoint)
@@ -387,9 +422,53 @@ func (h *RetryHandler) resetRequestBodyForRetry(r *http.Request, bodyBytes []byt
 	}
 }
 
-// executeProxyAttempt executes a single proxy attempt with connection counting
+// filterByConcurrency removes endpoints that have reached their concurrency limit from the candidate slice. Returns a new slice with saturated endpoints removed.
+func (h *RetryHandler) filterByConcurrency(endpoints []*domain.Endpoint) []*domain.Endpoint {
+	if h.concurrencyTracker == nil || len(endpoints) == 0 {
+		return endpoints
+	}
+
+	filtered := make([]*domain.Endpoint, 0, len(endpoints))
+	for _, ep := range endpoints {
+		if h.concurrencyTracker.IsAvailable(ep.URLString, ep.Parallel) {
+			filtered = append(filtered, ep)
+		}
+	}
+
+	return filtered
+}
+
+// executeProxyAttempt executes a single proxy attempt with connection counting and concurrency slot enforcement.
 func (h *RetryHandler) executeProxyAttempt(ctx context.Context, w http.ResponseWriter, r *http.Request,
 	endpoint *domain.Endpoint, selector domain.EndpointSelector, stats *ports.RequestStats, proxyFunc ProxyFunc) error {
+
+	// Determine which timeout to use: sticky-session endpoints get their own shorter wait,
+	// while non-sticky attempts fall back to the global parallel timeout. The two-stage semantics
+	// emerge naturally from this choice — a sticky hit waits up to ParallelStickyTimeout for its
+	// pinned backend; if that expires, ErrNoEndpointsAvailable triggers failover in the retry loop,
+	// which selects a different endpoint and uses ParallelTimeout as the wait budget.
+	var timeout time.Duration
+	if h.concurrencyTracker != nil {
+		outcome, _ := ctx.Value(constants.ContextStickyOutcomeKey).(*domain.StickyOutcome)
+		isStickyHit := outcome != nil && outcome.Result == "hit"
+		if isStickyHit {
+			timeout = endpoint.ParallelStickyTimeout // wait specifically for sticky backend
+		} else {
+			timeout = endpoint.ParallelTimeout // wait for any slot
+		}
+
+		// Blocking acquire: wait up to 'timeout' for a concurrency slot. If timeout expires,
+		// return the sentinel so the retry loop can try another candidate or force-acquire.
+		if !h.concurrencyTracker.TryAcquireWithTimeout(ctx, endpoint.URLString, endpoint.Parallel, timeout) {
+			return ErrNoEndpointsAvailable
+		}
+	}
+
+	defer func() {
+		if h.concurrencyTracker != nil {
+			h.concurrencyTracker.Release(endpoint.URLString)
+		}
+	}()
 
 	selector.IncrementConnections(endpoint)
 	defer selector.DecrementConnections(endpoint)

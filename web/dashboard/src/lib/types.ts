@@ -110,7 +110,8 @@ export interface EndpointSummary {
   request_count: number;
   min_latency_ms: number;
   max_latency_ms: number;
-  active_connections: number;
+	active_connections: number;
+	parallel_max: number;
 }
 
 export interface EndpointStatusResponse {

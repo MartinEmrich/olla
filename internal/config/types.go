@@ -279,6 +279,10 @@ type DiscoveryConfig struct {
 	Static          StaticDiscoveryConfig `yaml:"static"`
 	RefreshInterval time.Duration         `yaml:"refresh_interval"`
 	ModelDiscovery  ModelDiscoveryConfig  `yaml:"model_discovery"`
+	// ParallelTimeout is the maximum time to wait for a concurrency slot before force-acquiring or failing over (default: 300s).
+	ParallelTimeout time.Duration `yaml:"parallel_timeout"`
+	// ParallelStickyTimeout is the maximum time to wait specifically for a sticky-session backend's slot (default: 180s).
+	ParallelStickyTimeout time.Duration `yaml:"parallel_sticky_timeout"`
 }
 
 // ModelDiscoveryConfig holds model discvery specific settings
@@ -330,6 +334,13 @@ type EndpointConfig struct {
 	CheckInterval  time.Duration `yaml:"check_interval"`
 	CheckTimeout   time.Duration `yaml:"check_timeout"`
 	PreservePath   bool          `yaml:"preserve_path"`
+	// Parallel is the maximum number of concurrent inflight requests for this endpoint.
+	// nil = use profile default; 0 = unlimited (no enforcement).
+	Parallel *int `yaml:"parallel,omitempty"`
+	// ParallelTimeout is the max time to wait for a concurrency slot before force-acquiring (overrides proxy-level parallel_timeout).
+	ParallelTimeout *time.Duration `yaml:"parallel_timeout,omitempty"`
+	// ParallelStickyTimeout is the max time to wait specifically for a sticky-session backend's slot (overrides proxy-level parallel_sticky_timeout).
+	ParallelStickyTimeout *time.Duration `yaml:"parallel_sticky_timeout,omitempty"`
 }
 
 // LoggingConfig holds logging configuration

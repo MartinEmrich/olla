@@ -90,6 +90,9 @@ type Service struct {
 	endpointPools   xsync.Map[string, *connectionPool]
 	circuitBreakers xsync.Map[string, *circuitBreaker]
 
+	// Concurrency tracker for per-endpoint inflight request limits.
+	concurrencyTracker *core.ConcurrencyTracker
+
 	// Cleanup management
 	cleanupOnce sync.Once
 }
@@ -150,13 +153,15 @@ func NewService(
 
 	transport := createOptimisedTransport(configuration)
 
+	tracker := &core.ConcurrencyTracker{}
 	service := &Service{
 		BaseProxyComponents: base,
 		bufferPool:          bufferPool,
 		transport:           transport,
-		retryHandler:        core.NewRetryHandler(discoveryService, logger, core.WithRetryPolicy(configuration.GetRetryPolicy())),
+		retryHandler:        core.NewRetryHandler(discoveryService, logger, core.WithRetryPolicy(configuration.GetRetryPolicy()), core.WithConcurrencyTracker(tracker)),
 		circuitBreakers:     *xsync.NewMap[string, *circuitBreaker](),
 		endpointPools:       *xsync.NewMap[string, *connectionPool](),
+		concurrencyTracker:  tracker,
 		cleanupTicker:       time.NewTicker(5 * time.Minute),
 		cleanupStop:         make(chan struct{}),
 	}
@@ -509,6 +514,10 @@ func (s *Service) Cleanup() {
 
 		s.endpointPools.Clear()
 		s.circuitBreakers.Clear()
+
+		if s.concurrencyTracker != nil {
+			s.concurrencyTracker.Cleanup(nil)
+		}
 
 		s.BaseProxyComponents.Shutdown()
 

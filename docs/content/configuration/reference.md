@@ -350,6 +350,7 @@ discovery:
 | `static.endpoints[].model_filter` | object | No | Model filtering for this endpoint |
 | `static.endpoints[].auth` | object | No | Outbound authentication credentials (see below) |
 | `static.endpoints[].headers` | map[string]string | No | Custom outbound headers applied on every forwarded request |
+| `static.endpoints[].parallel` | int | No | Maximum concurrent inflight requests per endpoint (0 = unlimited). When all slots are consumed the proxy returns a 503 Service Unavailable. Overrides profile-level `max_concurrent_requests`. |
 
 #### Endpoint Authentication (`auth:`)
 

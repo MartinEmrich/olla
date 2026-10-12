@@ -52,6 +52,13 @@ type Endpoint struct {
 	ConsecutiveFailures int
 	BackoffMultiplier   int
 	PreservePath        bool
+	// Parallel is the maximum concurrent inflight requests for this endpoint.
+	// 0 means unlimited (no enforcement). Set from config.Parallel or profile default.
+	Parallel int
+	// ParallelTimeout is the max time to wait for any concurrency slot before force-acquiring.
+	ParallelTimeout time.Duration
+	// ParallelStickyTimeout is the max time to wait specifically for a sticky-session backend's slot.
+	ParallelStickyTimeout time.Duration
 }
 
 func (e *Endpoint) GetURLString() string {

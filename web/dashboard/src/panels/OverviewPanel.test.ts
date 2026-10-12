@@ -129,6 +129,7 @@ function buildEndpoint(over: Partial<EndpointSummary>): EndpointSummary {
     min_latency_ms: 0,
     max_latency_ms: 0,
     active_connections: 0,
+    parallel_max: 0,
     ...over,
   };
 }

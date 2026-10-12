@@ -109,6 +109,11 @@ func (a *Application) dispatchToEndpoints(ctx context.Context, w http.ResponseWr
 	// The error response is written first so the logged status is what the client actually
 	// received (a 502 for a connection failure), not 0.
 	if err != nil {
+		// Concurrency saturation produced an empty candidate list inside the proxy engine. Route through writeNoRoutableEndpoints so the client gets a 503 with routing headers (transient capacity exhaustion), not a misleading 502.
+		if errors.Is(err, core.ErrNoEndpointsAvailable) {
+			a.writeNoRoutableEndpoints(w, r, pr, "")
+			return
+		}
 		if tracker.Started() {
 			pr.abortStream = a.failMidStream(tracker, r, pr, err, isAnthropicMessagesPath(r.URL.Path), false)
 		} else {

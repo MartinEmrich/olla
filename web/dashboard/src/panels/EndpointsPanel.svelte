@@ -166,7 +166,14 @@
         </td>
         <td class={cellClass('model_count')}>{#if e.model_count === 0}<span class="dash">0</span>{:else}{e.model_count}{/if}</td>
         <td class={cellClass('request_count')}>{e.request_count?.toLocaleString('en-AU') ?? 0}</td>
-        <td class={cellClass('active_connections')}>{#if e.active_connections > 0}{e.active_connections}{:else}<span class="dash">0</span>{/if}</td>
+        <td class={cellClass('active_connections')}>
+          {#if e.parallel_max > 0}
+            {e.active_connections}/{e.parallel_max}
+          {:else if e.active_connections > 0}
+            {e.active_connections}
+          {:else}
+            <span class="dash">0</span>
+          {/if}</td>
         <td class="url-cell" title={e.url}>{e.url || '—'}</td>
         <td>{fmtAgo(e.health_check_at, now) || 'never'}</td>
         <td>{fmtUntil(e.next_check_at, now) || '—'}</td>
